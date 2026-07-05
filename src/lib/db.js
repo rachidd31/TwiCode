@@ -1,116 +1,120 @@
-import Database from "better-sqlite3";
-import path from "path";
+import { Pool } from "@neondatabase/serverless";
 import crypto from "crypto";
 
-const DB_PATH = path.join(process.cwd(), "techprep.db");
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
-let _db = null;
+let migrationPromise = null;
 
-export function getDb() {
-  if (!_db) {
-    _db = new Database(DB_PATH);
-    _db.pragma("journal_mode = WAL");
-    _db.pragma("foreign_keys = ON");
-    migrate(_db);
+async function runMigration() {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(255) NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        streak INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::integer
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id VARCHAR(255) PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS problems (
+        id SERIAL PRIMARY KEY,
+        title VARCHAR(255) NOT NULL,
+        category VARCHAR(255) NOT NULL DEFAULT '',
+        firm VARCHAR(255) NOT NULL DEFAULT '',
+        difficulty VARCHAR(50) NOT NULL DEFAULT 'medium',
+        points INTEGER NOT NULL DEFAULT 5,
+        statement TEXT NOT NULL DEFAULT '',
+        hints TEXT NOT NULL DEFAULT '[]',
+        examples TEXT NOT NULL DEFAULT '',
+        constraints TEXT NOT NULL DEFAULT '',
+        hyperlink TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::integer
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS tags (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(255) NOT NULL UNIQUE
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS problem_tags (
+        problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (problem_id, tag_id)
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_solves (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+        solved_at INTEGER NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::integer,
+        PRIMARY KEY (user_id, problem_id)
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS lists (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::integer
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS list_problems (
+        list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+        PRIMARY KEY (list_id, problem_id)
+      );
+    `);
+
+    await client.query("COMMIT");
+    await seed(client);
+  } catch (e) {
+    await client.query("ROLLBACK");
+    console.error("Migration failed:", e);
+    throw e;
+  } finally {
+    client.release();
   }
-  return _db;
 }
 
-function migrate(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      username TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
-      streak INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL DEFAULT (unixepoch())
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      session_id TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS problems (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT '',
-      firm TEXT NOT NULL DEFAULT '',
-      difficulty TEXT NOT NULL DEFAULT 'medium',
-      points INTEGER NOT NULL DEFAULT 5,
-      statement TEXT NOT NULL DEFAULT '',
-      hints TEXT NOT NULL DEFAULT '[]',
-      examples TEXT NOT NULL DEFAULT '',
-      constraints TEXT NOT NULL DEFAULT '',
-      hyperlink TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL DEFAULT (unixepoch())
-    );
-
-    -- Ensure hyperlink exists if table was already created
-    PRAGMA table_info(problems);
-  `);
-
-  const tableInfo = db.prepare("PRAGMA table_info(problems)").all();
-  if (!tableInfo.some(col => col.name === "hyperlink")) {
-    db.exec("ALTER TABLE problems ADD COLUMN hyperlink TEXT NOT NULL DEFAULT ''");
-  }
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tags (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
-    );
-
-    CREATE TABLE IF NOT EXISTS problem_tags (
-      problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
-      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-      PRIMARY KEY (problem_id, tag_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS user_solves (
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
-      solved_at INTEGER NOT NULL DEFAULT (unixepoch()),
-      PRIMARY KEY (user_id, problem_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS lists (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at INTEGER NOT NULL DEFAULT (unixepoch())
-    );
-
-    CREATE TABLE IF NOT EXISTS list_problems (
-      list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
-      problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
-      PRIMARY KEY (list_id, problem_id)
-    );
-  `);
-
-  seed(db);
-}
-
-function seed(db) {
-  // Only seed if no users yet
-  const userCount = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
-  if (userCount > 0) return;
+async function seed(client) {
+  const countRes = await client.query("SELECT COUNT(*) AS c FROM users");
+  if (parseInt(countRes.rows[0].c, 10) > 0) return;
 
   // Seed tags
   const tagNames = ["Coding", "SQL", "ML", "Stats", "System Design", "Pandas", "Algorithms", "DP"];
-  const insertTag = db.prepare("INSERT OR IGNORE INTO tags (name) VALUES (?)");
-  for (const t of tagNames) insertTag.run(t);
+  for (const t of tagNames) {
+    await client.query("INSERT INTO tags (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", [t]);
+  }
 
-  // Seed two users
-  const insertUser = db.prepare("INSERT OR IGNORE INTO users (username, password_hash, streak) VALUES (?, ?, ?)");
+  // Seed users
   const hashPw = (pw) => {
     const salt = crypto.randomBytes(16).toString("hex");
     const hash = crypto.scryptSync(pw, salt, 64).toString("hex");
     return `${salt}:${hash}`;
   };
-  insertUser.run("alex", hashPw("alex123"), 12);
-  insertUser.run("sarah", hashPw("sarah123"), 9);
+  await client.query("INSERT INTO users (username, password_hash, streak) VALUES ($1, $2, $3)", ["alex", hashPw("alex123"), 12]);
+  await client.query("INSERT INTO users (username, password_hash, streak) VALUES ($1, $2, $3)", ["sarah", hashPw("sarah123"), 9]);
 
   // Seed problems
   const seedProblems = [
@@ -126,28 +130,75 @@ function seed(db) {
     { title: "Find k-th largest element (heap-based)", category: "Coding", firm: "QuantumBlack", difficulty: "medium", points: 5, statement: "Given an integer array nums and integer k, return the kth largest element.", hints: JSON.stringify(["Use min-heap of size k.", "Or quickselect for O(n) average."]), examples: "[3,2,1,5,6,4], k=2 → 5\n[3,2,3,1,2,4,5,5,6], k=4 → 4", constraints: "1 ≤ k ≤ nums.length ≤ 10^5." },
   ];
 
-  const insertProblem = db.prepare(`
-    INSERT INTO problems (title, category, firm, difficulty, points, statement, hints, examples, constraints, hyperlink)
-    VALUES (@title, @category, @firm, @difficulty, @points, @statement, @hints, @examples, @constraints, @hyperlink)
-  `);
+  for (const p of seedProblems) {
+    const hyperlink = p.hyperlink || "";
+    const res = await client.query(`
+      INSERT INTO problems (title, category, firm, difficulty, points, statement, hints, examples, constraints, hyperlink)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      RETURNING id
+    `, [p.title, p.category, p.firm, p.difficulty, p.points, p.statement, p.hints, p.examples, p.constraints, hyperlink]);
 
-  const insertProblemTag = db.prepare("INSERT OR IGNORE INTO problem_tags (problem_id, tag_id) VALUES (?, ?)");
-  const getTag = db.prepare("SELECT id FROM tags WHERE name = ?");
-
-  const insertMany = db.transaction((problems) => {
-    for (const p of problems) {
-      p.hyperlink = p.hyperlink || "";
-      const result = insertProblem.run(p);
-      const probId = result.lastInsertRowid;
-      const tag = getTag.get(p.category);
-      if (tag) insertProblemTag.run(probId, tag.id);
+    const probId = res.rows[0].id;
+    const tagRes = await client.query("SELECT id FROM tags WHERE name = $1", [p.category]);
+    if (tagRes.rows.length > 0) {
+      await client.query("INSERT INTO problem_tags (problem_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [probId, tagRes.rows[0].id]);
     }
-  });
-
-  insertMany(seedProblems);
+  }
 }
 
-// --- Auth helpers ---
+export function getDb() {
+  if (!migrationPromise) {
+    migrationPromise = runMigration();
+  }
+  return {
+    query: async (text, params) => {
+      await migrationPromise;
+      return pool.query(text, params);
+    },
+    pool,
+    transaction: (fn) => {
+      return async (...args) => {
+        await migrationPromise;
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const res = await fn(client, ...args);
+          await client.query("COMMIT");
+          return res;
+        } catch (e) {
+          await client.query("ROLLBACK");
+          throw e;
+        } finally {
+          client.release();
+        }
+      };
+    }
+  };
+}
+
+export async function createSession(db, userId) {
+  const sessionId = crypto.randomBytes(32).toString("hex");
+  const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7; // 7 days
+  await db.query("INSERT INTO sessions (session_id, user_id, expires_at) VALUES ($1, $2, $3)", [sessionId, userId, expiresAt]);
+  return sessionId;
+}
+
+export async function getSessionUser(db, sessionId) {
+  if (!sessionId) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const res = await db.query(`
+    SELECT u.id, u.username, u.streak
+    FROM sessions s
+    JOIN users u ON s.user_id = u.id
+    WHERE s.session_id = $1 AND s.expires_at > $2
+  `, [sessionId, now]);
+  return res.rows[0] || null;
+}
+
+export async function deleteSession(db, sessionId) {
+  await db.query("DELETE FROM sessions WHERE session_id = $1", [sessionId]);
+}
+
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -158,27 +209,4 @@ export function verifyPassword(password, stored) {
   const [salt, hash] = stored.split(":");
   const derived = crypto.scryptSync(password, salt, 64).toString("hex");
   return derived === hash;
-}
-
-export function createSession(db, userId) {
-  const sessionId = crypto.randomBytes(32).toString("hex");
-  const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7; // 7 days
-  db.prepare("INSERT INTO sessions (session_id, user_id, expires_at) VALUES (?, ?, ?)").run(sessionId, userId, expiresAt);
-  return sessionId;
-}
-
-export function getSessionUser(db, sessionId) {
-  if (!sessionId) return null;
-  const now = Math.floor(Date.now() / 1000);
-  const row = db.prepare(`
-    SELECT u.id, u.username, u.streak
-    FROM sessions s
-    JOIN users u ON s.user_id = u.id
-    WHERE s.session_id = ? AND s.expires_at > ?
-  `).get(sessionId, now);
-  return row || null;
-}
-
-export function deleteSession(db, sessionId) {
-  db.prepare("DELETE FROM sessions WHERE session_id = ?").run(sessionId);
 }

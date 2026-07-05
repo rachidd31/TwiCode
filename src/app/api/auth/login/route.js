@@ -8,11 +8,12 @@ export async function POST(request) {
       return NextResponse.json({ error: "Username and password required" }, { status: 400 });
     }
     const db = getDb();
-    const user = db.prepare("SELECT id, username, password_hash, streak FROM users WHERE username = ?").get(username);
+    const res = await db.query("SELECT id, username, password_hash, streak FROM users WHERE username = $1", [username]);
+    const user = res.rows[0];
     if (!user || !verifyPassword(password, user.password_hash)) {
       return NextResponse.json({ error: "Invalid username or password" }, { status: 401 });
     }
-    const sessionId = createSession(db, user.id);
+    const sessionId = await createSession(db, user.id);
     const response = NextResponse.json({ user: { id: user.id, username: user.username, streak: user.streak } });
     response.cookies.set("session_id", sessionId, { httpOnly: true, sameSite: "lax", maxAge: 60 * 60 * 24 * 7, path: "/" });
     return response;

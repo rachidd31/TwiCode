@@ -608,10 +608,10 @@ export default function Home() {
   const [activeListId, setActiveListId] = useState(null);
 
   // Load data
-  const loadProblems = useCallback(() => api("/api/problems").then(setProblems), []);
-  const loadTags = useCallback(() => api("/api/tags").then(setTags), []);
-  const loadLists = useCallback(() => user ? api("/api/lists").then(setLists) : setLists([]), [user]);
-  const loadLeaderboard = useCallback(() => api("/api/leaderboard").then(setLeaderboard), []);
+  const loadProblems = useCallback(() => api("/api/problems").then(res => setProblems(Array.isArray(res) ? res : [])), []);
+  const loadTags = useCallback(() => api("/api/tags").then(res => setTags(Array.isArray(res) ? res : [])), []);
+  const loadLists = useCallback(() => user ? api("/api/lists").then(res => setLists(Array.isArray(res) ? res : [])) : setLists([]), [user]);
+  const loadLeaderboard = useCallback(() => api("/api/leaderboard").then(res => setLeaderboard(Array.isArray(res) ? res : [])), []);
   const loadMe = useCallback(async () => {
     const data = await api("/api/auth/me");
     setUser(data.user || null);

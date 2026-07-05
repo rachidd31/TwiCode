@@ -11,14 +11,15 @@ export async function POST(request) {
       return NextResponse.json({ error: "Username min 3 chars, password min 6 chars" }, { status: 400 });
     }
     const db = getDb();
-    const existing = db.prepare("SELECT id FROM users WHERE username = ?").get(username);
-    if (existing) {
+    const existingRes = await db.query("SELECT id FROM users WHERE username = $1", [username]);
+    if (existingRes.rows.length > 0) {
       return NextResponse.json({ error: "Username already taken" }, { status: 409 });
     }
     const password_hash = hashPassword(password);
-    const result = db.prepare("INSERT INTO users (username, password_hash) VALUES (?, ?)").run(username, password_hash);
-    const sessionId = createSession(db, result.lastInsertRowid);
-    const response = NextResponse.json({ user: { id: result.lastInsertRowid, username } }, { status: 201 });
+    const result = await db.query("INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id", [username, password_hash]);
+    const userId = result.rows[0].id;
+    const sessionId = await createSession(db, userId);
+    const response = NextResponse.json({ user: { id: userId, username } }, { status: 201 });
     response.cookies.set("session_id", sessionId, { httpOnly: true, sameSite: "lax", maxAge: 60 * 60 * 24 * 7, path: "/" });
     return response;
   } catch (e) {

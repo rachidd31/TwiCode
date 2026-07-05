@@ -7,7 +7,7 @@ export async function POST() {
     const cookieStore = await cookies();
     const sessionId = cookieStore.get("session_id")?.value;
     if (sessionId) {
-      deleteSession(getDb(), sessionId);
+      await deleteSession(getDb(), sessionId);
     }
     const response = NextResponse.json({ ok: true });
     response.cookies.set("session_id", "", { httpOnly: true, maxAge: 0, path: "/" });
