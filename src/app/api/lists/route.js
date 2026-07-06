@@ -5,18 +5,14 @@ import { cookies } from "next/headers";
 export async function GET() {
   try {
     const db = getDb();
-    const cookieStore = await cookies();
-    const user = await getSessionUser(db, cookieStore.get("session_id")?.value);
-    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const res = await db.query(`
       SELECT l.id, l.name, l.user_id, l.created_at, COUNT(lp.problem_id) AS problem_count
       FROM lists l
       LEFT JOIN list_problems lp ON lp.list_id = l.id
-      WHERE l.user_id = $1
       GROUP BY l.id, l.name, l.user_id, l.created_at
       ORDER BY l.created_at DESC
-    `, [user.id]);
+    `);
 
     const lists = res.rows;
 

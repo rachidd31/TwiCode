@@ -610,24 +610,23 @@ export default function Home() {
   // Load data
   const loadProblems = useCallback(() => api("/api/problems").then(res => setProblems(Array.isArray(res) ? res : [])), []);
   const loadTags = useCallback(() => api("/api/tags").then(res => setTags(Array.isArray(res) ? res : [])), []);
-  const loadLists = useCallback(() => user ? api("/api/lists").then(res => setLists(Array.isArray(res) ? res : [])) : setLists([]), [user]);
+  const loadLists = useCallback(() => api("/api/lists").then(res => setLists(Array.isArray(res) ? res : [])), []);
   const loadLeaderboard = useCallback(() => api("/api/leaderboard").then(res => setLeaderboard(Array.isArray(res) ? res : [])), []);
   const loadMe = useCallback(async () => {
     const data = await api("/api/auth/me");
     setUser(data.user || null);
   }, []);
 
-  useEffect(() => { loadMe(); loadProblems(); loadTags(); loadLeaderboard(); }, [loadMe, loadProblems, loadTags, loadLeaderboard]);
-  useEffect(() => { loadLists(); }, [user, loadLists]);
+  useEffect(() => { loadMe(); loadProblems(); loadTags(); loadLeaderboard(); loadLists(); }, [loadMe, loadProblems, loadTags, loadLeaderboard, loadLists]);
 
   const handleAuth = (u) => { setUser(u); loadProblems(); loadLeaderboard(); };
 
   const handleLogout = async () => {
     await api("/api/auth/logout", { method: "POST" });
     setUser(null);
-    setLists([]);
     loadProblems();
     loadLeaderboard();
+    loadLists();
   };
 
   const handleSolveToggle = async (problemId) => {
@@ -785,7 +784,7 @@ export default function Home() {
           )}
 
           {/* List filter pills */}
-          {user && lists.length > 0 && (
+          {lists.length > 0 && (
             <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
               <span style={{ color: "var(--muted)", fontSize: "12px", alignSelf: "center" }}>Lists:</span>
               <span

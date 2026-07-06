@@ -98,7 +98,7 @@ async function runMigration() {
 }
 
 async function seed(client) {
-  const countRes = await client.query("SELECT COUNT(*) AS c FROM users");
+  const countRes = await client.query("SELECT COUNT(*) AS c FROM problems");
   if (parseInt(countRes.rows[0].c, 10) > 0) return;
 
   // Seed tags
@@ -106,15 +106,6 @@ async function seed(client) {
   for (const t of tagNames) {
     await client.query("INSERT INTO tags (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", [t]);
   }
-
-  // Seed users
-  const hashPw = (pw) => {
-    const salt = crypto.randomBytes(16).toString("hex");
-    const hash = crypto.scryptSync(pw, salt, 64).toString("hex");
-    return `${salt}:${hash}`;
-  };
-  await client.query("INSERT INTO users (username, password_hash, streak) VALUES ($1, $2, $3)", ["alex", hashPw("alex123"), 12]);
-  await client.query("INSERT INTO users (username, password_hash, streak) VALUES ($1, $2, $3)", ["sarah", hashPw("sarah123"), 9]);
 
   // Seed problems
   const seedProblems = [
