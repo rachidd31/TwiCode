@@ -6,7 +6,7 @@ export async function POST(request) {
   try {
     const db = getDb();
     const cookieStore = await cookies();
-    const user = getSessionUser(db, cookieStore.get("session_id")?.value);
+    const user = await getSessionUser(db, cookieStore.get("session_id")?.value);
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { listName, problems } = await request.json();
@@ -20,16 +20,17 @@ export async function POST(request) {
     }
 
     // Process all insertions/updates in a transaction
-    const result = db.transaction(() => {
+    const transactionFn = db.transaction(async (tx) => {
       // 1. Get or create the list
       const listTrimmed = listName.trim();
-      let list = db.prepare("SELECT id FROM lists WHERE LOWER(name) = ? AND user_id = ?").get(listTrimmed.toLowerCase(), user.id);
+      const listRes = await tx.query("SELECT id FROM lists WHERE LOWER(name) = $1 AND user_id = $2", [listTrimmed.toLowerCase(), user.id]);
+      let list = listRes.rows[0];
       let listId;
       if (list) {
         listId = list.id;
       } else {
-        const insertListRes = db.prepare("INSERT INTO lists (name, user_id) VALUES (?, ?)").run(listTrimmed, user.id);
-        listId = insertListRes.lastInsertRowid;
+        const insertListRes = await tx.query("INSERT INTO lists (name, user_id) VALUES ($1, $2) RETURNING id", [listTrimmed, user.id]);
+        listId = insertListRes.rows[0].id;
       }
 
       let insertedCount = 0;
@@ -52,72 +53,79 @@ export async function POST(request) {
         // Try to find if the problem already exists
         let existing = null;
         if (hyperlink) {
-          existing = db.prepare("SELECT id FROM problems WHERE hyperlink = ?").get(hyperlink);
+          const existRes = await tx.query("SELECT id FROM problems WHERE hyperlink = $1", [hyperlink]);
+          existing = existRes.rows[0];
         }
         if (!existing) {
-          existing = db.prepare("SELECT id FROM problems WHERE LOWER(title) = ?").get(titleTrimmed.toLowerCase());
+          const existRes = await tx.query("SELECT id FROM problems WHERE LOWER(title) = $1", [titleTrimmed.toLowerCase()]);
+          existing = existRes.rows[0];
         }
 
         let probId;
         if (existing) {
           // Update existing problem
           probId = existing.id;
-          db.prepare(`
+          await tx.query(`
             UPDATE problems
-            SET title = ?, category = ?, firm = ?, difficulty = ?, points = ?, statement = ?, hints = ?, examples = ?, constraints = ?, hyperlink = ?
-            WHERE id = ?
-          `).run(titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink, probId);
+            SET title = $1, category = $2, firm = $3, difficulty = $4, points = $5, statement = $6, hints = $7, examples = $8, constraints = $9, hyperlink = $10
+            WHERE id = $11
+          `, [titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink, probId]);
           updatedCount++;
         } else {
           // Check if p.id is provided and available
           let useSpecificId = false;
           if (typeof p.id === "number" && p.id > 0) {
-            const conflict = db.prepare("SELECT 1 FROM problems WHERE id = ?").get(p.id);
-            if (!conflict) {
+            const conflictRes = await tx.query("SELECT 1 FROM problems WHERE id = $1", [p.id]);
+            if (conflictRes.rows.length === 0) {
               useSpecificId = true;
             }
           }
 
           if (useSpecificId) {
-            db.prepare(`
+            await tx.query(`
               INSERT INTO problems (id, title, category, firm, difficulty, points, statement, hints, examples, constraints, hyperlink)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(p.id, titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink);
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            `, [p.id, titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink]);
             probId = p.id;
           } else {
-            const insertRes = db.prepare(`
+            const insertRes = await tx.query(`
               INSERT INTO problems (title, category, firm, difficulty, points, statement, hints, examples, constraints, hyperlink)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink);
-            probId = insertRes.lastInsertRowid;
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              RETURNING id
+            `, [titleTrimmed, categoryTrimmed, firmTrimmed, difficulty, points, statement, hintsJson, examples, constraints, hyperlink]);
+            probId = insertRes.rows[0].id;
           }
           insertedCount++;
         }
 
         // Link category tag if exists or create
         if (categoryTrimmed) {
-          db.prepare("INSERT OR IGNORE INTO tags (name) VALUES (?)").run(categoryTrimmed);
-          const tag = db.prepare("SELECT id FROM tags WHERE LOWER(name) = ?").get(categoryTrimmed.toLowerCase());
+          await tx.query("INSERT INTO tags (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", [categoryTrimmed]);
+          const tagRes = await tx.query("SELECT id FROM tags WHERE LOWER(name) = $1", [categoryTrimmed.toLowerCase()]);
+          const tag = tagRes.rows[0];
           if (tag) {
-            db.prepare("INSERT OR IGNORE INTO problem_tags (problem_id, tag_id) VALUES (?, ?)").run(probId, tag.id);
+            await tx.query("INSERT INTO problem_tags (problem_id, tag_id) VALUES ($1, $2) ON CONFLICT (problem_id, tag_id) DO NOTHING", [probId, tag.id]);
           }
         }
 
         // Link problem to the list
-        db.prepare("INSERT OR IGNORE INTO list_problems (list_id, problem_id) VALUES (?, ?)").run(listId, probId);
+        await tx.query("INSERT INTO list_problems (list_id, problem_id) VALUES ($1, $2) ON CONFLICT (list_id, problem_id) DO NOTHING", [listId, probId]);
       }
 
       return { listId, insertedCount, updatedCount };
-    })();
+    });
+    const result = await transactionFn();
+    console.log("Transaction result returned:", result);
 
     return NextResponse.json({
       success: true,
-      listId: result.listId,
-      insertedCount: result.insertedCount,
-      updatedCount: result.updatedCount,
-      message: `Successfully processed problems. Created ${result.insertedCount} new problems and updated ${result.updatedCount} existing problems.`
+      listId: result?.listId,
+      insertedCount: result?.insertedCount,
+      updatedCount: result?.updatedCount,
+      message: `Successfully processed problems. Created ${result?.insertedCount} new problems and updated ${result?.updatedCount} existing problems.`
     });
   } catch (e) {
+    console.error("Error in bulk import API:", e);
     return NextResponse.json({ error: e.message }, { status: 500 });
   }
 }
